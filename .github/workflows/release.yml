@@ -1,6 +1,8 @@
 name: Release
 
 on:
+  push:
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       version:
@@ -9,7 +11,7 @@ on:
         type: string
 
 concurrency:
-  group: release
+  group: release-${{ github.event_name == 'workflow_dispatch' && 'main' || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -18,34 +20,31 @@ jobs:
     permissions:
       contents: write
     outputs:
-      version: ${{ steps.version.outputs.version }}
-      tag: ${{ steps.version.outputs.tag }}
+      tag: ${{ steps.version.outputs.tag || github.ref_name }}
+      revision: ${{ steps.commit.outputs.revision || github.sha }}
 
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: main
+          ref: ${{ github.event_name == 'workflow_dispatch' && 'main' || github.sha }}
+          persist-credentials: ${{ github.event_name == 'workflow_dispatch' }}
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: purcell/setup-emacs@master
-        with:
-          version: 30.2
-
-      - name: Validate version
+      - name: Prepare version files
+        if: github.event_name == 'workflow_dispatch'
         id: version
         shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
 
-          version="${{ inputs.version }}"
-          if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "Version must look like 0.1.1 without a leading v" >&2
             exit 1
           fi
 
-          tag="v${version}"
+          tag="v${VERSION}"
           if git rev-parse "${tag}" >/dev/null 2>&1; then
             echo "Tag ${tag} already exists locally" >&2
             exit 1
@@ -56,41 +55,24 @@ jobs:
             exit 1
           fi
 
-          echo "version=${version}" >> "${GITHUB_OUTPUT}"
           echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
-
-      - name: Update version files
-        shell: bash
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          set -euo pipefail
 
           perl -0pi -e 's/;; Version: [0-9]+\.[0-9]+\.[0-9]+/;; Version: $ENV{VERSION}/' emt.el
           perl -0pi -e 's/\(defconst emt--module-version "v[0-9]+\.[0-9]+\.[0-9]+"/(defconst emt--module-version "v$ENV{VERSION}"/' emt.el
           perl -0pi -e 's/^version = "[0-9]+\.[0-9]+\.[0-9]+"$/version = "$ENV{VERSION}"/m' module/Cargo.toml
 
-      - name: Build native module
-        working-directory: module
-        run: cargo build --release
-
-      - name: Run ERT tests
+      - name: Verify release tag against package and module
+        env:
+          TAG: ${{ steps.version.outputs.tag || github.ref_name }}
         run: |
-          emacs -Q --batch \
-            -L . \
-            -L test \
-            -l test/emt-test.el \
-            -f ert-run-tests-batch-and-exit
+          grep -Fx ";; Version: ${TAG#v}" emt.el
+          grep -Fx "version = \"${TAG#v}\"" module/Cargo.toml
 
-      - name: Byte compile
-        run: |
-          emacs -Q --batch \
-            -L . \
-            -f batch-byte-compile \
-            emt.el \
-            test/emt-test.el
+      - uses: ./.github/actions/test
 
       - name: Commit and tag release
+        if: github.event_name == 'workflow_dispatch'
+        id: commit
         shell: bash
         env:
           TAG: ${{ steps.version.outputs.tag }}
@@ -108,8 +90,8 @@ jobs:
 
           git commit -m "Release ${TAG}"
           git tag -a "${TAG}" -m "Release ${TAG}"
-          git push origin HEAD:main
-          git push origin "${TAG}"
+          git push --atomic origin HEAD:main "refs/tags/${TAG}"
+          echo "revision=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
 
   build:
     needs: prepare
@@ -138,7 +120,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.prepare.outputs.tag }}
+          ref: ${{ needs.prepare.outputs.revision }}
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -150,7 +132,7 @@ jobs:
 
       - name: Build
         working-directory: module
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Rename artifact
         shell: bash

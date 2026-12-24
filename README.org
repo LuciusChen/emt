@@ -22,8 +22,7 @@ Korean Hangul.
 - Compatibility wrappers for callers that want EMT behavior without enabling
   the minor mode
 - Offline recognition of unknown words using jieba's hidden Markov model (HMM)
-- Per-buffer segmentation cache invalidated by
-  =buffer-chars-modified-tick=
+- Per-buffer cache for Han runs and their word boundaries
 - Cross-platform dynamic module via Rust and jieba-rs
 
 ** Installation
@@ -39,9 +38,11 @@ Korean Hangul.
 
 **** Pre-built
 
-If you call =M-x emt-ensure= and the module cannot be found, EMT offers to
-download the pre-built binary release.  The module is placed at =emt-lib-path=,
-which defaults to =~/.emacs.d/modules/libemt_module.<suffix>=.
+Run =M-x emt-ensure= after installing or upgrading the Emacs package.
+If the native module is missing or outdated, EMT offers to download the
+matching release from GitHub.  Restart Emacs after updating a loaded module.
+The module is placed at =emt-lib-path=, which defaults to
+=~/.emacs.d/modules/libemt_module.<suffix>=.
 
 **** Build from source
 
@@ -153,14 +154,20 @@ Compatibility wrappers built on top of EMT-aware word motion.
 
 **** =emt-ensure=
 
-Load the dynamic module and verify the required entry points exist.  When
-called interactively and the module is missing, EMT offers to download a
-pre-built release.
+Check the module at =emt-lib-path= against the installed Emacs package.
+EMT uses a fresh Emacs process to verify downloads before replacing the
+module and to check the on-disk version when a module is already loaded.
+The command asks before downloading a missing or outdated module.  If you
+decline an update, the loaded module remains usable.
+
+During normal segmentation, EMT warns once when it loads an outdated module.
+It never prompts or downloads in the background.
 
 **** =emt-download-module=
 
-Download a pre-built module release.  When installing to the default
-=emt-lib-path=, the module is loaded immediately after download.
+Download a pre-built module release.  EMT loads it immediately when installing
+to =emt-lib-path= for the first time.  If a module is already loaded, restart
+Emacs to use the new one.
 
 ** Notes
 
@@ -168,7 +175,11 @@ Download a pre-built module release.  When installing to the default
   commands.
 - Commands that bypass =forward-word= on purpose, such as code using
   =forward-word-strictly= or independent regexp logic, are outside EMT's scope.
-- Compatibility wrappers remain available for downstream packages and scripts.
+- Upgrade the Lisp package before installing the new module.  Older loaders
+  may require the retired private function =emt--do-split-helper=.
+- Older versions of =meow-cjk= that call private EMT functions need an update.
+  Current versions use =emt-bounds-at-point-or-forward= and
+  =emt-bounds-at-point-or-backward=.
 
 ** Release Process
 
@@ -182,7 +193,9 @@ GitHub Actions:
 
 The workflow updates the Elisp and Rust package versions, runs the module build
 and ERT suite, commits the version bump, tags =vX.Y.Z=, builds release artifacts
-for the supported platforms, and creates the GitHub release.
+for the supported platforms, and creates the GitHub release.  Pushing an
+existing =v*= tag runs the same tests and builds without a version bump.
+The tag must match the package and native module versions.
 
 ** Relation To EMT
 

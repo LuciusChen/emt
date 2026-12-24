@@ -2,14 +2,15 @@
 
 ** Decision
 
-EMT uses Dependabot for =jieba-rs= update pull requests and a manually
-triggered GitHub Actions workflow for releases.
+EMT uses Dependabot for =jieba-rs= update pull requests.  The Release workflow
+accepts a version entered manually or a pushed =v*= tag.  Both paths share
+one platform matrix and publish artifacts built from the tested commit.
 
 ** Why this approach
 
 - =jieba-rs= changes can alter segmentation behavior, so dependency updates
   should pass through a pull request before release.
-- The release workflow performs the version bump, test run, tag creation,
+- A manual release performs the version bump, test run, tag creation,
   artifact build, and GitHub release in one run.  This avoids relying on a
   second workflow to be triggered by a tag pushed from =GITHUB_TOKEN=.
 - Manual version input keeps the release number explicit while still reducing

@@ -31,25 +31,30 @@ pub unsafe extern "C" fn emacs_module_init(runtime: *mut emacs_runtime) -> libc:
 
         let Qfset = intern(env, c"fset".as_ptr());
 
-        // emt--segment / emt--do-split-helper
         let Qsegment = intern(env, c"emt--segment".as_ptr());
-        let Qsplit = intern(env, c"emt--do-split-helper".as_ptr());
         let fn_segment = make_function(
             env,
             1,
             2,
-            Some(Femt__do_split_helper),
+            Some(Femt__segment),
             c"Split TEXT into word bounds.  Non-nil USE-HMM enables unknown word recognition.\n\n(fn TEXT &optional USE-HMM)".as_ptr(),
             ptr::null_mut(),
         );
         funcall(env, Qfset, 2, [Qsegment, fn_segment].as_mut_ptr());
-        funcall(env, Qfset, 2, [Qsplit, fn_segment].as_mut_ptr());
+
+        // Expose the same release tag that emt.el uses for downloads.
+        let make_string = (*env).make_string.unwrap_unchecked();
+        let version = concat!("v", env!("CARGO_PKG_VERSION"));
+        let tag = make_string(env, version.as_ptr().cast(), version.len() as isize);
+        let Qset = intern(env, c"set".as_ptr());
+        let Qversion = intern(env, c"emt--native-version".as_ptr());
+        funcall(env, Qset, 2, [Qversion, tag].as_mut_ptr());
 
         0
     }
 }
 
-unsafe extern "C" fn Femt__do_split_helper(
+unsafe extern "C" fn Femt__segment(
     env: *mut emacs_env,
     nargs: isize,
     args: *mut emacs_value,

@@ -10,10 +10,12 @@
                (file-name-directory (or load-file-name buffer-file-name)))))
 (require 'emt)
 
-(declare-function emt--do-split-helper nil (str &optional use-hmm))
+(declare-function emt--segment nil (str &optional use-hmm))
 
 (defconst emt-test--module-path
-  (expand-file-name (concat "module/target/release/libemt_module" module-file-suffix)
+  (expand-file-name (concat "module/target/release/"
+                            (unless (eq system-type 'windows-nt) "lib")
+                            "emt_module" module-file-suffix)
                     (file-name-directory
                      (directory-file-name
                       (file-name-directory (or load-file-name buffer-file-name)))))
@@ -22,12 +24,14 @@
 (defmacro emt-test--with-module (&rest body)
   "Run BODY with the local EMT module loaded."
   `(let ((emt-lib-path emt-test--module-path)
-         (emt--module-supports-hmm nil)
-         (emt--lib-loaded nil))
-     (unless (file-exists-p emt-lib-path)
-       (ert-skip (format "Missing built EMT module at %s" emt-lib-path)))
+         (emt--native-version nil))
      (emt-ensure)
      ,@body))
+
+(ert-deftest emt-test-native-module-reports-release-tag ()
+  (let ((emt--native-version nil))
+    (module-load emt-test--module-path)
+    (should (equal emt--native-version emt--module-version))))
 
 (ert-deftest emt-test-segment-vector ()
   (emt-test--with-module
@@ -40,7 +44,7 @@
    (should (equal (emt-segment "小红书") [(0 . 3)]))
    (let ((emt-use-hmm nil))
      (should (equal (emt-split "小红书") '((0 . 1) (1 . 2) (2 . 3)))))
-   (should (equal (emt--do-split-helper "小红书") [(0 . 1) (1 . 2) (2 . 3)]))))
+   (should (equal (emt--segment "小红书") [(0 . 1) (1 . 2) (2 . 3)]))))
 
 (ert-deftest emt-test-hmm-toggle-updates-word-boundaries ()
   (emt-test--with-module
@@ -57,18 +61,18 @@
 
 (ert-deftest emt-test-hmm-legacy-module-falls-back ()
   (let ((emt-lib-path (locate-library "emt"))
-        (emt--lib-loaded nil)
-        (emt--module-supports-hmm nil)
+        (emt--native-version nil)
         (emt-use-hmm t)
-        (warnings 0))
-    (cl-letf (((symbol-function 'load-file) #'ignore)
+        warnings)
+    (cl-letf (((symbol-function 'module-load) #'ignore)
               ((symbol-function 'emt--segment) (lambda (_str) [(0 . 1) (1 . 2)]))
-              ((symbol-function 'emt--do-split-helper) #'ignore)
+              ((symbol-function 'yes-or-no-p) (lambda (_) (ert-fail "Unexpected prompt")))
               ((symbol-function 'display-warning)
-               (lambda (&rest _) (cl-incf warnings))))
+               (lambda (_type text) (push text warnings))))
       (should (equal (emt-segment "杭研") [(0 . 1) (1 . 2)]))
       (should (equal (emt-split "杭研") '((0 . 1) (1 . 2))))
-      (should (= warnings 1)))))
+      (should (= (length warnings) 1))
+      (should (string-match-p "M-x emt-ensure" (car warnings))))))
 
 (ert-deftest emt-test-mode-adjusts-forward-word ()
   (emt-test--with-module
@@ -99,35 +103,54 @@
      (emt-forward-word 1)
      (should (= (point) 3)))))
 
-(ert-deftest emt-test-cache-invalidates-after-edit ()
+(ert-deftest emt-test-cache-reuses-run-until-edit-or-narrowing ()
   (emt-test--with-module
    (with-temp-buffer
-     (insert "今天天气")
-     (goto-char (point-min))
-     (let ((emt-use-cache t))
-       (emt-bounds-at-point)
-       (let ((tick emt--cache-tick)
-             (count (hash-table-count emt--cache)))
-         (goto-char (point-max))
-         (insert "真好")
-         (goto-char (point-min))
-         (emt-bounds-at-point)
-         (should (= count 1))
-         (should (= (hash-table-count emt--cache) 1))
-         (should-not (equal tick emt--cache-tick)))))))
+     (dotimes (_ 200) (insert "测试"))
+     (goto-char 1)
+     (emt-mode 1)
+     (let ((scan (symbol-function 'emt--cjk-run-at)) (scans 0))
+       (cl-letf (((symbol-function 'emt--cjk-run-at)
+                  (lambda (pos) (cl-incf scans) (funcall scan pos))))
+         (dotimes (_ 200) (forward-word 1))
+         (should (= (point) (point-max)))
+         (should (= scans 1))))
+     (goto-char 2)
+     (save-restriction
+       (narrow-to-region 2 3)
+       (should (equal (emt-bounds-at-point) '(2 . 3))))
+     (should (equal (emt-bounds-at-point) '(1 . 3)))
+     (delete-char 1)
+     (insert " ")
+     (goto-char 1)
+     (should (equal (emt-bounds-at-point) '(1 . 2))))))
 
-(ert-deftest emt-test-restores-existing-word-boundary-table ()
-  (emt-test--with-module
-   (with-temp-buffer
-     (subword-mode 1)
-     (let ((original find-word-boundary-function-table))
-       (emt-mode 1)
-       (emt-mode 0)
-       (should (eq original find-word-boundary-function-table))))))
+(ert-deftest emt-test-mode-restores-boundaries-once ()
+  (dolist (use-subword '(nil t))
+    (with-temp-buffer
+      (when use-subword (subword-mode 1))
+      (let ((original find-word-boundary-function-table)
+            (local (local-variable-p 'find-word-boundary-function-table)))
+        (emt-mode 0)
+        (emt-mode 1)
+        (emt-mode 1)
+        (emt-mode 0)
+        (should (eq original find-word-boundary-function-table))
+        (emt-mode 0)
+        (should (eq local (local-variable-p 'find-word-boundary-function-table)))
+        (should (eq original find-word-boundary-function-table))))))
+
+(ert-deftest emt-test-mode-preserves-a-later-boundary-table ()
+  (with-temp-buffer
+    (emt-mode 1)
+    (subword-mode 1)
+    (let ((table find-word-boundary-function-table))
+      (emt-mode 0)
+      (should (eq table find-word-boundary-function-table)))))
 
 (ert-deftest emt-test-mode-enable-does-not-require-module ()
   (let ((emt-lib-path (make-temp-name "emt-missing-module-"))
-        (emt--lib-loaded nil))
+        (emt--native-version nil))
     (with-temp-buffer
       (emt-mode 1)
       (should emt-mode))))
@@ -143,43 +166,80 @@
   (emt-test--with-module
    (with-temp-buffer
      (insert "测试封装功能")
-     (goto-char 3)
+     (goto-char (point-min))
+     (should (equal (emt-bounds-at-point-or-forward) '(1 . 3)))
+     (emt-forward-word)
      (should (equal (emt-bounds-at-point-or-forward) '(3 . 5)))
      (should (equal (emt-bounds-at-point-or-backward) '(1 . 3))))))
 
 (ert-deftest emt-test-ensure-missing-module-signals-user-error ()
   (let ((emt-lib-path (make-temp-name "emt-missing-module-"))
-        (emt--lib-loaded nil))
+        (emt--native-version nil))
     (should-error (emt-ensure) :type 'user-error)))
 
-(ert-deftest emt-test-download-module-loads-default-path ()
-  (let* ((dir (make-temp-file "emt-test-module-" t))
-         (emt-lib-path (expand-file-name (concat "libemt_module" module-file-suffix) dir))
-         (emt--lib-loaded nil)
-         loaded)
-    (unwind-protect
-        (cl-letf (((symbol-function 'url-copy-file)
-                   (lambda (_url path &optional _ok-if-already-exists)
-                     (with-temp-file path
-                       (insert "module"))))
-                  ((symbol-function 'emt--load-module)
-                   (lambda ()
-                     (setq loaded t
-                           emt--lib-loaded t))))
-          (emt-download-module)
-          (should loaded)
-          (should (file-exists-p emt-lib-path)))
-      (delete-directory dir t))))
+(ert-deftest emt-test-ensure-compares-release-versions ()
+  (let ((emt-lib-path emt-test--module-path)
+        (emt--module-version "v0.12.2") (emt--native-version nil) prompt)
+    (cl-letf (((symbol-function 'module-load) #'ignore)
+              ((symbol-function 'emt--segment) (lambda (_str &optional _hmm) []))
+              ((symbol-function 'yes-or-no-p) (lambda (text) (setq prompt text) nil)))
+      (call-interactively #'emt-ensure)
+      (should (equal emt--native-version "v0.12.2"))
+      (emt--check-module-version "v0.12.10" t)
+      (should-not prompt)
+      (setq emt--module-version "v0.12.10")
+      (emt--check-module-version "v0.12.3" t)
+      (should (string-match-p (regexp-quote "v0.12.3") prompt))
+      (should (string-match-p (regexp-quote "v0.12.10") prompt)))))
 
-(ert-deftest emt-test-meow-cjk-shims-available ()
-  (emt-test--with-module
-   (with-temp-buffer
-     (insert "测试封装功能")
-     (goto-char (point-min))
-     (should (eq (emt--move-by-word-decide-bounds-direction 'forward) 'all))
-     (should (equal (emt--get-bounds-at-point 'all) '(1 . 7)))
-     (forward-char 2)
-     (should (equal (emt--get-bounds-at-point 'all) '(1 . 7))))))
+(ert-deftest emt-test-no-unpublished-arm-builds ()
+  (dolist (os '(gnu/linux windows-nt))
+    (should-error (emt--module-asset os "aarch64") :type 'user-error)))
+
+(defmacro emt-test--with-install-dir (&rest body)
+  "Run BODY with a temporary install location and a real module payload."
+  `(let* ((dir (make-temp-file "emt-install-" t))
+          (emt-lib-path (expand-file-name (file-name-nondirectory emt-test--module-path) dir))
+          (emt--native-version nil))
+     (unwind-protect
+         (cl-letf (((symbol-function 'url-copy-file)
+                    (lambda (_url path &rest _) (copy-file emt-test--module-path path t))))
+           ,@body)
+       (delete-directory dir t))))
+
+(ert-deftest emt-test-download-loads-real-module ()
+  (emt-test--with-install-dir
+   (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) t)))
+     (call-interactively #'emt-ensure)
+     (should (equal emt--native-version emt--module-version))
+     (should (equal (emt-segment "小红书") [(0 . 3)])))))
+
+(ert-deftest emt-test-update-checks-current-path-without-reloading ()
+  (emt-test--with-install-dir
+   (setq emt--native-version 'legacy)
+   (let ((prompts 0))
+     (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) (cl-incf prompts) t)))
+       (call-interactively #'emt-ensure)
+       (call-interactively #'emt-ensure)
+       (should (= prompts 1))
+       (should (eq emt--native-version 'legacy))
+       (let ((emt-lib-path (expand-file-name "other" dir)))
+         (with-temp-file emt-lib-path (insert "invalid"))
+         (should-error (call-interactively #'emt-ensure) :type 'user-error))))))
+
+(ert-deftest emt-test-download-failure-preserves-installed-module ()
+  (emt-test--with-install-dir
+   (copy-file emt-test--module-path emt-lib-path)
+   (dolist (response '("partial" "Not Found" "emacs_module_init"))
+     (cl-letf (((symbol-function 'url-copy-file)
+                (lambda (_url path &rest _)
+                  (with-temp-file path (insert response))
+                  (when (equal response "partial") (error "Interrupted")))))
+       (should-error (emt-download-module))))
+   (let ((emt--module-version "v999.0.0"))
+     (should-error (emt-download-module) :type 'user-error))
+   (should (= 3 (length (directory-files dir))))
+   (should (equal (emt--probe-module emt-lib-path) emt--module-version))))
 
 (provide 'emt-test)
 

@@ -1,0 +1,22 @@
+name: Test EMT
+description: Build the native module, run ERT and byte-compile the Lisp files.
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@stable
+    - uses: purcell/setup-emacs@master
+      with:
+        version: "30.2"
+
+    - name: Build native module
+      shell: bash
+      working-directory: module
+      run: cargo build --release
+
+    - name: Run ERT tests
+      shell: bash
+      run: emacs -Q --batch -L . -L test -l test/emt-test.el -f ert-run-tests-batch-and-exit
+
+    - name: Byte compile
+      shell: bash
+      run: emacs -Q --batch -L . -f batch-byte-compile emt.el test/emt-test.el

@@ -18,6 +18,5 @@ delegates segmentation to the Rust =jieba-rs= module.
 ** Deliberate limitations
 
 - EMT is Han-focused.  It does not segment kana or hangul.
-- Two private compatibility shims remain in =emt.el= for =meow-cjk=.  They are
-  retained intentionally even though the general project guideline prefers
-  deleting compatibility layers.
+- =meow-cjk= now uses the public directional bounds functions introduced in
+  EMT 0.1.2.  The two private adapters for older versions have been removed.
