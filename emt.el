@@ -5,7 +5,7 @@
 ;; Author: Roife Wu <roifewu@gmail.com>
 ;; Maintainer: LuciusChen
 ;; URL: https://github.com/LuciusChen/emt
-;; Version: 0.12.2
+;; Version: 0.12.3
 ;; Package-Requires: ((emacs "26.1"))
 ;; Keywords: chinese, cjk, tokenizer, natural language, segmentation
 
@@ -66,7 +66,7 @@ The model runs locally.  Set this to nil for dictionary-only segmentation."
 
 ;;; Internal variables
 
-(defconst emt--module-version "v0.12.2"
+(defconst emt--module-version "v0.12.3"
   "Release tag of the dynamic module shipped with this EMT package.")
 
 (defconst emt--han-ranges
