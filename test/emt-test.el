@@ -10,6 +10,8 @@
                (file-name-directory (or load-file-name buffer-file-name)))))
 (require 'emt)
 
+(declare-function emt--do-split-helper nil (str &optional use-hmm))
+
 (defconst emt-test--module-path
   (expand-file-name (concat "module/target/release/libemt_module" module-file-suffix)
                     (file-name-directory
@@ -20,6 +22,7 @@
 (defmacro emt-test--with-module (&rest body)
   "Run BODY with the local EMT module loaded."
   `(let ((emt-lib-path emt-test--module-path)
+         (emt--module-supports-hmm nil)
          (emt--lib-loaded nil))
      (unless (file-exists-p emt-lib-path)
        (ert-skip (format "Missing built EMT module at %s" emt-lib-path)))
@@ -30,6 +33,42 @@
   (emt-test--with-module
    (should (equal (append (emt-segment "测试封装功能") nil)
                   '((0 . 2) (2 . 4) (4 . 6))))))
+
+(ert-deftest emt-test-hmm-default-and-opt-out ()
+  (emt-test--with-module
+   (should emt-use-hmm)
+   (should (equal (emt-segment "小红书") [(0 . 3)]))
+   (let ((emt-use-hmm nil))
+     (should (equal (emt-split "小红书") '((0 . 1) (1 . 2) (2 . 3)))))
+   (should (equal (emt--do-split-helper "小红书") [(0 . 1) (1 . 2) (2 . 3)]))))
+
+(ert-deftest emt-test-hmm-toggle-updates-word-boundaries ()
+  (emt-test--with-module
+   (dolist (emt-use-cache '(t nil))
+     (with-temp-buffer
+       (insert "小红书")
+       (emt-mode 1)
+       (dolist (hmm '(t nil t))
+         (setq-local emt-use-hmm hmm)
+         (goto-char (point-min))
+         (should (equal (emt-word-at-point-or-forward) (if hmm "小红书" "小")))
+         (forward-word 1)
+         (should (= (point) (if hmm 4 2))))))))
+
+(ert-deftest emt-test-hmm-legacy-module-falls-back ()
+  (let ((emt-lib-path (locate-library "emt"))
+        (emt--lib-loaded nil)
+        (emt--module-supports-hmm nil)
+        (emt-use-hmm t)
+        (warnings 0))
+    (cl-letf (((symbol-function 'load-file) #'ignore)
+              ((symbol-function 'emt--segment) (lambda (_str) [(0 . 1) (1 . 2)]))
+              ((symbol-function 'emt--do-split-helper) #'ignore)
+              ((symbol-function 'display-warning)
+               (lambda (&rest _) (cl-incf warnings))))
+      (should (equal (emt-segment "杭研") [(0 . 1) (1 . 2)]))
+      (should (equal (emt-split "杭研") '((0 . 1) (1 . 2))))
+      (should (= warnings 1)))))
 
 (ert-deftest emt-test-mode-adjusts-forward-word ()
   (emt-test--with-module

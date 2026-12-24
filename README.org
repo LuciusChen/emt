@@ -21,6 +21,7 @@ Korean Hangul.
 - Buffer-local =emt-mode= plus convenient =global-emt-mode=
 - Compatibility wrappers for callers that want EMT behavior without enabling
   the minor mode
+- Offline recognition of unknown words using jieba's hidden Markov model (HMM)
 - Per-buffer segmentation cache invalidated by
   =buffer-chars-modified-tick=
 - Cross-platform dynamic module via Rust and jieba-rs
@@ -64,6 +65,22 @@ Requires the [[https://rustup.rs/][Rust toolchain]].
 #+end_src
 
 ** Customization
+
+*** =emt-use-hmm=
+
+Enabled by default.  When the dictionary leaves a sequence of single
+characters, jieba can use its built-in model to recognize a new word.
+For example, =forward-word= moves over =小红书= in one step with HMM enabled
+and three steps with it disabled.  Segmentation runs locally.
+
+#+begin_src emacs-lisp
+  (setq emt-use-hmm nil)        ; Use dictionary-only segmentation globally
+  (setq-local emt-use-hmm nil)  ; Or disable HMM in just the current buffer
+#+end_src
+
+Changes take effect on the next lookup, even for cached text.  Modules
+from v0.12.1 and earlier only support dictionary-based segmentation.
+After upgrading the native module, restart Emacs to load the new binary.
 
 *** =emt-use-cache=
 

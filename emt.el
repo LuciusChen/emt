@@ -37,7 +37,7 @@
 
 (require 'thingatpt)
 
-(declare-function emt--segment nil (str))
+(declare-function emt--segment nil (str &optional use-hmm))
 
 ;;; Customize
 
@@ -45,6 +45,12 @@
   "Han word boundaries backed by jieba-rs."
   :group 'chinese
   :prefix "emt-")
+
+(defcustom emt-use-hmm t
+  "Use jieba's hidden Markov model to recognize words outside the dictionary.
+The model runs locally.  Set this to nil for dictionary-only segmentation."
+  :type 'boolean
+  :group 'emt)
 
 (defcustom emt-use-cache t
   "Cache segmentation results for contiguous Han runs if non-nil."
@@ -91,6 +97,9 @@
 
 (defvar emt--lib-loaded nil
   "Whether the dynamic module for EMT is loaded.")
+
+(defvar emt--module-supports-hmm nil
+  "Whether the loaded module accepts the optional HMM argument.")
 
 (defvar emt--lib-fns
   '(emt--segment
@@ -184,17 +193,12 @@
 
 (defun emt--segment-run (run-beg run-end)
   "Return a segment vector for the Han run between RUN-BEG and RUN-END."
-  (emt-ensure)
-  (let ((text (buffer-substring-no-properties run-beg run-end)))
-    (if emt-use-cache
-        (let* ((cache (emt--ensure-cache))
-               (key (cons run-beg run-end))
-               (cached (gethash key cache)))
-          (or cached
-              (let ((segments (emt--segment text)))
-                (puthash key segments cache)
-                segments)))
-      (emt--segment text))))
+  (let* ((cache (and emt-use-cache (emt--ensure-cache)))
+         (key (and cache (list run-beg run-end (and emt-use-hmm t)))))
+    (or (and cache (gethash key cache))
+        (let ((segments (emt-segment (buffer-substring-no-properties run-beg run-end))))
+          (when cache (puthash key segments cache))
+          segments))))
 
 (defun emt--bounds-at-buffer-position (pos)
   "Return the Han word bounds containing POS, or nil."
@@ -283,7 +287,11 @@ direction, return (POINT . POINT)."
     (emt--missing-module-error))
   (load-file emt-lib-path)
   (emt--verify-module-functions)
-  (setq emt--lib-loaded t))
+  (setq emt--module-supports-hmm (not (eq (cdr (func-arity #'emt--segment)) 1))
+        emt--lib-loaded t)
+  (when (and emt-use-hmm (not emt--module-supports-hmm))
+    (display-warning 'emt
+                     "Using dictionary-only segmentation.  Update the EMT module and restart Emacs to enable HMM.")))
 
 (defun emt--enable-mode ()
   "Enable `emt-mode' in the current buffer."
@@ -325,9 +333,12 @@ POS and LIMIT follow the contract of `find-word-boundary-function-table'."
 ;;; Public API
 
 (defun emt-segment (str)
-  "Split STR into a vector of word bounds (BEG . END)."
+  "Split STR into a vector of word bounds (BEG . END).
+Use `emt-use-hmm' to control recognition of unknown words."
   (emt-ensure)
-  (let ((segments (emt--segment str)))
+  (let ((segments (if emt--module-supports-hmm
+                      (emt--segment str emt-use-hmm)
+                    (emt--segment str))))
     (if (vectorp segments)
         segments
       (vconcat segments))))

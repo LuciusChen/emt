@@ -37,9 +37,9 @@ pub unsafe extern "C" fn emacs_module_init(runtime: *mut emacs_runtime) -> libc:
         let fn_segment = make_function(
             env,
             1,
-            1,
+            2,
             Some(Femt__do_split_helper),
-            c"Split TEXT into word bounds using jieba.".as_ptr(),
+            c"Split TEXT into word bounds.  Non-nil USE-HMM enables unknown word recognition.\n\n(fn TEXT &optional USE-HMM)".as_ptr(),
             ptr::null_mut(),
         );
         funcall(env, Qfset, 2, [Qsegment, fn_segment].as_mut_ptr());
@@ -56,7 +56,7 @@ unsafe extern "C" fn Femt__do_split_helper(
     _data: *mut raw::c_void,
 ) -> emacs_value {
     unsafe {
-        debug_assert_eq!(nargs, 1);
+        debug_assert!((1..=2).contains(&nargs));
         let intern = (*env).intern.unwrap_unchecked();
         let funcall = (*env).funcall.unwrap_unchecked();
         let make_integer = (*env).make_integer.unwrap_unchecked();
@@ -65,7 +65,9 @@ unsafe extern "C" fn Femt__do_split_helper(
         let Qvector = intern(env, c"vector".as_ptr());
 
         let text = copy_string(env, args).unwrap_unchecked();
-        let words = JIEBA.cut(&text, false);
+        // Keep dictionary-only segmentation for legacy one-argument callers.
+        let use_hmm = nargs == 2 && (*env).is_not_nil.unwrap_unchecked()(env, *args.add(1));
+        let words = JIEBA.cut(&text, use_hmm);
 
         let mut cells: Vec<emacs_value> = Vec::with_capacity(words.len());
         for token in &words {
